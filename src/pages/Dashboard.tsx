@@ -1,168 +1,95 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
-import { Button } from "@/components/ui/button";
-import { Brain, Plus, LogOut, Clock, Target, Zap } from "lucide-react";
-
-interface Session {
-  id: string;
-  role: string;
-  level: string;
-  technology: string;
-  status: string;
-  created_at: string;
-}
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import AppShell from "../components/AppShell";
+import { getDashboardStats, listSessions } from "../engine/storage";
+import { averageScore } from "../engine/evaluate";
+import { formatDate, LEVEL_LABELS, TRACK_LABELS } from "../lib/labels";
 
 export default function Dashboard() {
-  const { user, signOut } = useAuth();
-  const navigate = useNavigate();
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [sessions, setSessions] = useState(() => listSessions());
 
   useEffect(() => {
-    fetchSessions();
+    setSessions(listSessions());
   }, []);
 
-  const fetchSessions = async () => {
-    const { data, error } = await supabase
-      .from("interview_sessions")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(20);
-
-    if (!error && data) setSessions(data);
-    setLoading(false);
-  };
-
-  const handleLogout = async () => {
-    await signOut();
-    navigate("/auth");
-  };
+  const stats = useMemo(() => getDashboardStats(sessions), [sessions]);
 
   return (
-    <div className="min-h-screen bg-background">
-      {/* Header */}
-      <header className="border-b border-border">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg gradient-primary">
-              <Brain className="h-5 w-5 text-primary-foreground" />
-            </div>
-            <span className="font-semibold text-foreground">AI Interview Trainer</span>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-muted-foreground">{user?.email}</span>
-            <Button variant="ghost" size="sm" onClick={handleLogout} className="text-muted-foreground hover:text-foreground">
-              <LogOut className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
-      </header>
+    <AppShell
+      actions={
+        <Link to="/interview" className="primary-btn">
+          مقابلة جديدة
+        </Link>
+      }
+    >
+      <section className="hero mb-8 mt-10">
+        <p className="eyebrow">لوحة التقدم</p>
+        <h2 className="hero-title">جلساتك محفوظة على هذا الجهاز.</h2>
+        <p className="hero-copy">المتوسط يُحسب من الجلسات المكتملة فقط، حتى لا تختلط المحاولات الناقصة.</p>
+      </section>
 
-      {/* Content */}
-      <main className="mx-auto max-w-5xl px-6 py-10">
-        <div className="mb-8 flex items-end justify-between">
-          <div>
-            <h1 className="text-3xl font-bold text-foreground">Dashboard</h1>
-            <p className="mt-1 text-muted-foreground">Practice interviews, sharpen your skills.</p>
-          </div>
-          <Button
-            onClick={() => navigate("/interview")}
-            className="gradient-primary text-primary-foreground font-semibold hover:opacity-90 transition-opacity"
-          >
-            <Plus className="mr-2 h-4 w-4" />
-            New Interview
-          </Button>
-        </div>
+      <section className="stats-grid mb-6">
+        <article className="glass-card p-5">
+          <p className="muted-copy text-sm">كل الجلسات</p>
+          <p className="mt-2 text-3xl font-extrabold">{stats.total}</p>
+        </article>
+        <article className="glass-card p-5">
+          <p className="muted-copy text-sm">قيد التنفيذ</p>
+          <p className="mt-2 text-3xl font-extrabold">{stats.inProgress}</p>
+        </article>
+        <article className="glass-card p-5">
+          <p className="muted-copy text-sm">مكتمل / المتوسط</p>
+          <p className="mt-2 text-3xl font-extrabold">
+            {stats.completed}
+            <span className="muted-copy ms-2 text-base font-semibold">
+              {stats.averageScore === null ? "لا درجة بعد" : `${stats.averageScore} / 10`}
+            </span>
+          </p>
+        </article>
+      </section>
 
-        {/* Stats */}
-        <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="rounded-xl border border-border bg-card p-5">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
-                <Target className="h-5 w-5 text-primary" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold text-foreground">{sessions.length}</p>
-                <p className="text-xs text-muted-foreground">Total Sessions</p>
-              </div>
-            </div>
+      <section className="glass-card p-5 sm:p-6">
+        <h3 className="mb-4 text-lg font-bold">الجلسات الأخيرة</h3>
+        {sessions.length === 0 ? (
+          <div className="empty-state">
+            <p className="font-bold">ما في جلسات بعد.</p>
+            <p className="muted-copy">ابدأ مقابلة تجريبية لتشوف التقييم والتاريخ هنا.</p>
+            <Link to="/interview" className="primary-btn mt-2 w-auto px-6">
+              ابدأ الآن
+            </Link>
           </div>
-          <div className="rounded-xl border border-border bg-card p-5">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
-                <Zap className="h-5 w-5 text-primary" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold text-foreground">
-                  {sessions.filter(s => s.status === "in_progress").length}
-                </p>
-                <p className="text-xs text-muted-foreground">In Progress</p>
-              </div>
-            </div>
-          </div>
-          <div className="rounded-xl border border-border bg-card p-5">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
-                <Clock className="h-5 w-5 text-primary" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold text-foreground">
-                  {sessions.filter(s => s.status === "completed").length}
-                </p>
-                <p className="text-xs text-muted-foreground">Completed</p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Sessions List */}
-        <div>
-          <h2 className="mb-4 text-lg font-semibold text-foreground">Recent Sessions</h2>
-          {loading ? (
-            <div className="space-y-3">
-              {[1, 2, 3].map((i) => (
-                <div key={i} className="h-20 animate-pulse rounded-xl bg-muted" />
-              ))}
-            </div>
-          ) : sessions.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border p-12 text-center">
-              <Brain className="mx-auto mb-3 h-10 w-10 text-muted-foreground" />
-              <p className="text-muted-foreground">No interview sessions yet.</p>
-              <p className="mt-1 text-sm text-muted-foreground">Start your first mock interview to begin practicing.</p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {sessions.map((s) => (
-                <button
-                  key={s.id}
-                  onClick={() => navigate(`/interview/${s.id}`)}
-                  className="flex w-full items-center justify-between rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary/30 hover:shadow-glow"
-                >
-                  <div>
-                    <p className="font-medium text-foreground">
-                      {s.role} · {s.technology}
-                    </p>
-                    <p className="mt-0.5 text-sm text-muted-foreground">
-                      {s.level} · {new Date(s.created_at).toLocaleDateString()}
-                    </p>
-                  </div>
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs font-medium ${
-                      s.status === "completed"
-                        ? "bg-success/10 text-success"
-                        : "bg-primary/10 text-primary"
-                    }`}
-                  >
-                    {s.status === "completed" ? "Completed" : "In Progress"}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      </main>
-    </div>
+        ) : (
+          <ul className="space-y-3">
+            {sessions.map((session) => {
+              const avg = averageScore(session.answers.map((answer) => answer.score));
+              const href =
+                session.status === "completed"
+                  ? `/interview/${session.id}/result`
+                  : `/interview/${session.id}`;
+              return (
+                <li key={session.id}>
+                  <Link to={href} className="session-row">
+                    <div>
+                      <p className="font-bold">
+                        {session.role} · {session.technology}
+                      </p>
+                      <p className="muted-copy mt-1 text-sm">
+                        {LEVEL_LABELS[session.level]} · {TRACK_LABELS[session.track]} · {formatDate(session.createdAt)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      {avg !== null && <span className="score-accent text-sm">{avg}/10</span>}
+                      <span className={session.status === "completed" ? "chip chip-good" : "chip chip-warn"}>
+                        {session.status === "completed" ? "مكتمل" : "قيد التنفيذ"}
+                      </span>
+                    </div>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </AppShell>
   );
 }

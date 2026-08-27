@@ -1,416 +1,297 @@
-import { useState, useEffect } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import { useAuth } from "@/hooks/useAuth";
-import { supabase } from "@/integrations/supabase/client";
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useToast } from "@/hooks/use-toast";
-import { Brain, ArrowLeft, Send, Loader2, Star, ChevronRight } from "lucide-react";
-
-interface Question {
-  id: string;
-  question_text: string;
-  order_in_session: number;
-}
-
-interface Answer {
-  id: string;
-  question_id: string;
-  answer_text: string;
-  score: number;
-  feedback: string;
-}
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import AppShell from "../components/AppShell";
+import { AlertIcon, ArrowIcon } from "../components/Icons";
+import { advanceQuestion, completeSession, createSession, submitAnswer } from "../engine/interview";
+import { getSession } from "../engine/storage";
+import type { ExperienceLevel, InterviewSession } from "../engine/types";
+import { LEVEL_LABELS } from "../lib/labels";
 
 export default function InterviewPage() {
   const { sessionId } = useParams();
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const { toast } = useToast();
-
-  // Setup state
-  const [role, setRole] = useState("Frontend Developer");
-  const [level, setLevel] = useState("Mid-level");
+  const [session, setSession] = useState<InterviewSession | null>(() =>
+    sessionId ? getSession(sessionId) ?? null : null,
+  );
+  const [role, setRole] = useState("مطوّر واجهات");
+  const [level, setLevel] = useState<ExperienceLevel>("mid");
   const [technology, setTechnology] = useState("React");
-
-  // Session state
-  const [currentSessionId, setCurrentSessionId] = useState(sessionId || "");
-  const [questions, setQuestions] = useState<Question[]>([]);
-  const [answers, setAnswers] = useState<Answer[]>([]);
-  const [currentAnswer, setCurrentAnswer] = useState("");
-  const [loadingQuestion, setLoadingQuestion] = useState(false);
-  const [loadingAnswer, setLoadingAnswer] = useState(false);
-  const [sessionStarted, setSessionStarted] = useState(!!sessionId);
-  const [sessionMeta, setSessionMeta] = useState<{ role: string; level: string; technology: string } | null>(null);
+  const [questionCount, setQuestionCount] = useState(5);
+  const [answer, setAnswer] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (sessionId) {
-      loadSession(sessionId);
-    }
-  }, [sessionId]);
-
-  const loadSession = async (id: string) => {
-    const { data: session } = await supabase
-      .from("interview_sessions")
-      .select("*")
-      .eq("id", id)
-      .single();
-
-    if (!session) {
-      navigate("/dashboard");
+    if (!sessionId) {
+      setSession(null);
       return;
     }
-
-    setSessionMeta({ role: session.role, level: session.level, technology: session.technology });
-    setCurrentSessionId(id);
-    setSessionStarted(true);
-
-    const { data: qs } = await supabase
-      .from("interview_questions")
-      .select("*")
-      .eq("session_id", id)
-      .order("order_in_session");
-
-    if (qs) setQuestions(qs);
-
-    const { data: ans } = await supabase
-      .from("user_answers")
-      .select("*")
-      .eq("session_id", id);
-
-    if (ans) setAnswers(ans);
-  };
-
-  const startSession = async () => {
-    if (!user) return;
-    setLoadingQuestion(true);
-
-    try {
-      const { data: session, error: sessionError } = await supabase
-        .from("interview_sessions")
-        .insert({ user_id: user.id, role, level, technology })
-        .select()
-        .single();
-
-      if (sessionError || !session) {
-        toast({ title: "Error", description: "Failed to create session.", variant: "destructive" });
-        setLoadingQuestion(false);
-        return;
-      }
-
-      setCurrentSessionId(session.id);
-      setSessionMeta({ role, level, technology });
-      setSessionStarted(true);
-
-      await generateQuestion(session.id, role, level, technology);
-    } catch {
-      toast({ title: "Error", description: "Something went wrong.", variant: "destructive" });
-      setLoadingQuestion(false);
+    const loaded = getSession(sessionId);
+    if (!loaded) {
+      navigate("/dashboard", { replace: true });
+      return;
     }
-  };
+    if (loaded.status === "completed") {
+      navigate(`/interview/${loaded.id}/result`, { replace: true });
+      return;
+    }
+    setSession(loaded);
+  }, [sessionId, navigate]);
 
-  const generateQuestion = async (sid: string, r: string, l: string, t: string) => {
-    setLoadingQuestion(true);
+  const currentQuestion = session?.questions[session.questions.length - 1];
+  const currentAnswer = currentQuestion
+    ? session.answers.find((item) => item.questionId === currentQuestion.id)
+    : undefined;
+  const progress = useMemo(() => {
+    if (!session) return 0;
+    return Math.round((session.answers.length / session.questionCount) * 100);
+  }, [session]);
+
+  const start = (event: FormEvent) => {
+    event.preventDefault();
+    setError("");
+    if (!role.trim() || !technology.trim()) {
+      setError("أدخل الدور والتقنية قبل البدء.");
+      return;
+    }
+    setBusy(true);
     try {
-      const { data, error } = await supabase.functions.invoke("interview-ai", {
-        body: { action: "generate_question", session_id: sid, role: r, level: l, technology: t },
-      });
-
-      if (error || data?.error) {
-        toast({
-          title: "AI Error",
-          description: data?.error || "Failed to generate question.",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      if (data?.question) {
-        setQuestions((prev) => [...prev, data.question]);
-      }
-    } catch {
-      toast({ title: "Error", description: "Failed to connect to AI service.", variant: "destructive" });
+      const created = createSession({ role, level, technology, questionCount });
+      navigate(`/interview/${created.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذر إنشاء الجلسة.");
     } finally {
-      setLoadingQuestion(false);
+      setBusy(false);
     }
   };
 
-  const submitAnswer = async () => {
-    const currentQuestion = questions[questions.length - 1];
-    if (!currentQuestion || !currentAnswer.trim()) return;
-
-    setLoadingAnswer(true);
+  const onSubmit = () => {
+    if (!session || !answer.trim()) {
+      setError("اكتب إجابة قبل الإرسال.");
+      return;
+    }
+    setError("");
+    setBusy(true);
     try {
-      const { data, error } = await supabase.functions.invoke("interview-ai", {
-        body: {
-          action: "evaluate_answer",
-          question_id: currentQuestion.id,
-          session_id: currentSessionId,
-          answer_text: currentAnswer.trim(),
-        },
-      });
+      const updated = submitAnswer(session.id, answer);
+      setSession({ ...updated });
+      setAnswer("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذر تقييم الإجابة.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
-      if (error || data?.error) {
-        toast({
-          title: "Evaluation Error",
-          description: data?.error || "Failed to evaluate answer.",
-          variant: "destructive",
-        });
+  const onNext = () => {
+    if (!session) return;
+    setBusy(true);
+    try {
+      const updated = advanceQuestion(session.id);
+      if (updated.status === "completed") {
+        navigate(`/interview/${updated.id}/result`);
         return;
       }
-
-      if (data?.answer) {
-        setAnswers((prev) => [...prev, data.answer]);
-        setCurrentAnswer("");
-      }
-    } catch {
-      toast({ title: "Error", description: "Failed to submit answer.", variant: "destructive" });
+      setSession({ ...updated });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذر الانتقال للسؤال التالي.");
     } finally {
-      setLoadingAnswer(false);
+      setBusy(false);
     }
   };
 
-  const nextQuestion = () => {
-    if (sessionMeta) {
-      generateQuestion(currentSessionId, sessionMeta.role, sessionMeta.level, sessionMeta.technology);
-    }
+  const onEnd = () => {
+    if (!session) return;
+    const updated = completeSession(session.id);
+    navigate(`/interview/${updated.id}/result`);
   };
 
-  const getScoreColor = (score: number) => {
-    if (score >= 8) return "text-success";
-    if (score >= 6) return "text-primary";
-    if (score >= 4) return "text-warning";
-    return "text-destructive";
-  };
-
-  const currentQuestion = questions[questions.length - 1];
-  const currentQuestionAnswer = currentQuestion
-    ? answers.find((a) => a.question_id === currentQuestion.id)
-    : null;
-
-  // Setup screen
-  if (!sessionStarted) {
+  if (!sessionId) {
     return (
-      <div className="min-h-screen bg-background">
-        <header className="border-b border-border">
-          <div className="mx-auto flex max-w-3xl items-center gap-3 px-6 py-4">
-            <Button variant="ghost" size="sm" onClick={() => navigate("/dashboard")} className="text-muted-foreground">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg gradient-primary">
-              <Brain className="h-4 w-4 text-primary-foreground" />
+      <AppShell
+        actions={
+          <Link to="/dashboard" className="ghost-btn">
+            <ArrowIcon className="h-4 w-4" />
+            اللوحة
+          </Link>
+        }
+      >
+        <section className="mx-auto mt-10 max-w-xl">
+          <p className="eyebrow">إعداد المقابلة</p>
+          <h2 className="mt-2 text-3xl font-extrabold">حدّد الإطار ثم ابدأ.</h2>
+          <p className="muted-copy mt-2">المحرك يختار أسئلة عربية حسب الدور والمستوى، بدون اتصال سحابي.</p>
+
+          <form className="glass-card mt-6 space-y-4 p-5 sm:p-6" onSubmit={start}>
+            {error && (
+              <p className="error-banner" role="alert">
+                <AlertIcon className="h-5 w-5" />
+                {error}
+              </p>
+            )}
+            <div>
+              <label className="field-label" htmlFor="role">
+                الدور المستهدف
+              </label>
+              <input
+                id="role"
+                className="field"
+                value={role}
+                maxLength={80}
+                onChange={(event) => setRole(event.target.value)}
+              />
             </div>
-            <span className="font-semibold text-foreground">New Interview</span>
-          </div>
-        </header>
-
-        <main className="mx-auto max-w-lg px-6 py-12">
-          <div className="animate-fade-in">
-            <h1 className="mb-2 text-2xl font-bold text-foreground">Configure Your Interview</h1>
-            <p className="mb-8 text-muted-foreground">Set the role, level, and technology for your practice session.</p>
-
-            <div className="space-y-5">
-              <div className="space-y-2">
-                <Label className="text-sm text-muted-foreground">Target Role</Label>
-                <Input
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                  placeholder="e.g. Frontend Developer"
-                  className="bg-muted border-border"
-                  maxLength={100}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label className="text-sm text-muted-foreground">Experience Level</Label>
-                <Select value={level} onValueChange={setLevel}>
-                  <SelectTrigger className="bg-muted border-border">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Junior">Junior</SelectItem>
-                    <SelectItem value="Mid-level">Mid-level</SelectItem>
-                    <SelectItem value="Senior">Senior</SelectItem>
-                    <SelectItem value="Lead">Lead</SelectItem>
-                    <SelectItem value="Principal">Principal</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label className="text-sm text-muted-foreground">Technology Focus</Label>
-                <Input
-                  value={technology}
-                  onChange={(e) => setTechnology(e.target.value)}
-                  placeholder="e.g. React, Python, System Design"
-                  className="bg-muted border-border"
-                  maxLength={100}
-                />
-              </div>
-
-              <Button
-                onClick={startSession}
-                disabled={loadingQuestion || !role.trim() || !technology.trim()}
-                className="w-full gradient-primary text-primary-foreground font-semibold h-11 hover:opacity-90 transition-opacity"
+            <div>
+              <label className="field-label" htmlFor="level">
+                المستوى
+              </label>
+              <select
+                id="level"
+                className="select"
+                value={level}
+                onChange={(event) => setLevel(event.target.value as ExperienceLevel)}
               >
-                {loadingQuestion ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Generating question...
-                  </>
-                ) : (
-                  <>
-                    Start Interview
-                    <ChevronRight className="ml-2 h-4 w-4" />
-                  </>
-                )}
-              </Button>
+                <option value="junior">{LEVEL_LABELS.junior}</option>
+                <option value="mid">{LEVEL_LABELS.mid}</option>
+                <option value="senior">{LEVEL_LABELS.senior}</option>
+              </select>
             </div>
-          </div>
-        </main>
-      </div>
+            <div>
+              <label className="field-label" htmlFor="technology">
+                التقنية أو المحور
+              </label>
+              <input
+                id="technology"
+                className="field"
+                value={technology}
+                maxLength={80}
+                onChange={(event) => setTechnology(event.target.value)}
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="count">
+                عدد الأسئلة
+              </label>
+              <select
+                id="count"
+                className="select"
+                value={questionCount}
+                onChange={(event) => setQuestionCount(Number(event.target.value))}
+              >
+                {[3, 4, 5, 6, 7, 8].map((value) => (
+                  <option key={value} value={value}>
+                    {value} أسئلة
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button className="primary-btn w-full" type="submit" disabled={busy}>
+              {busy ? "جاري التحضير..." : "ابدأ المقابلة"}
+            </button>
+          </form>
+        </section>
+      </AppShell>
     );
   }
 
-  // Interview screen
+  if (!session || !currentQuestion) {
+    return (
+      <AppShell>
+        <p className="muted-copy mt-16 text-center">جاري فتح الجلسة...</p>
+      </AppShell>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-background">
-      <header className="border-b border-border">
-        <div className="mx-auto flex max-w-3xl items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-3">
-            <Button variant="ghost" size="sm" onClick={() => navigate("/dashboard")} className="text-muted-foreground">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg gradient-primary">
-              <Brain className="h-4 w-4 text-primary-foreground" />
-            </div>
-            <span className="text-sm text-muted-foreground">
-              {sessionMeta?.role} · {sessionMeta?.technology} · {sessionMeta?.level}
-            </span>
+    <AppShell
+      badge={`سؤال ${session.questions.length} من ${session.questionCount}`}
+      actions={
+        <button type="button" className="ghost-btn" onClick={onEnd}>
+          إنهاء الجلسة
+        </button>
+      }
+    >
+      <section className="mx-auto mt-8 max-w-3xl">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="eyebrow">
+              {session.role} · {session.technology} · {LEVEL_LABELS[session.level]}
+            </p>
+            <h2 className="mt-1 text-2xl font-extrabold">المقابلة جارية</h2>
           </div>
-          <span className="text-xs font-mono text-muted-foreground">Q{questions.length}</span>
+          <Link to="/dashboard" className="ghost-btn">
+            اللوحة
+          </Link>
         </div>
-      </header>
 
-      <main className="mx-auto max-w-3xl px-6 py-8">
-        {/* Previous Q&A */}
-        {questions.slice(0, -1).map((q) => {
-          const ans = answers.find((a) => a.question_id === q.id);
-          return (
-            <div key={q.id} className="mb-6 rounded-xl border border-border bg-card p-5 opacity-60">
-              <p className="text-xs font-mono text-muted-foreground mb-2">Question {q.order_in_session}</p>
-              <p className="text-foreground mb-3">{q.question_text}</p>
-              {ans && (
-                <div className="border-t border-border pt-3 mt-3">
-                  <p className="text-sm text-muted-foreground mb-1">Your answer:</p>
-                  <p className="text-sm text-foreground mb-2">{ans.answer_text}</p>
-                  <div className="flex items-center gap-2">
-                    <Star className={`h-4 w-4 ${getScoreColor(ans.score)}`} />
-                    <span className={`text-sm font-bold ${getScoreColor(ans.score)}`}>{ans.score}/10</span>
-                  </div>
+        <div className="progress-track mb-5" aria-hidden="true">
+          <div className="progress-fill" style={{ width: `${progress}%` }} />
+        </div>
+        <p className="sr-only">التقدم {progress} بالمئة</p>
+
+        {error && (
+          <p className="error-banner mb-4" role="alert">
+            <AlertIcon className="h-5 w-5" />
+            {error}
+          </p>
+        )}
+
+        <article className="glass-card p-5 sm:p-6">
+          {session.questions.slice(0, -1).map((question) => {
+            const previous = session.answers.find((item) => item.questionId === question.id);
+            return (
+              <div key={question.id} className="qa-item">
+                <p className="muted-copy text-sm font-bold">سؤال {question.orderInSession}</p>
+                <p className="mt-1 font-semibold">{question.questionText}</p>
+                {previous && (
+                  <p className="muted-copy mt-2 text-sm">
+                    درجتك {previous.score}/10 · {previous.answerText}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+
+          <div className={session.questions.length > 1 ? "qa-item" : ""}>
+            <p className="score-accent text-sm">السؤال الحالي</p>
+            <h3 className="mt-2 text-xl font-extrabold leading-8">{currentQuestion.questionText}</h3>
+
+            {currentAnswer ? (
+              <div className="mt-5 space-y-3">
+                <div className="answer-block">
+                  <p className="muted-copy text-sm font-bold">إجابتك</p>
+                  <p className="mt-2 whitespace-pre-wrap">{currentAnswer.answerText}</p>
                 </div>
-              )}
-            </div>
-          );
-        })}
-
-        {/* Current Question */}
-        {currentQuestion && (
-          <div className="animate-slide-up">
-            <div className="mb-6 rounded-xl border border-primary/20 bg-card p-6 shadow-glow">
-              <p className="text-xs font-mono text-primary mb-3">
-                Question {currentQuestion.order_in_session}
-              </p>
-              <p className="text-lg font-medium text-foreground leading-relaxed">
-                {currentQuestion.question_text}
-              </p>
-            </div>
-
-            {/* Answer / Feedback */}
-            {currentQuestionAnswer ? (
-              <div className="animate-fade-in space-y-4">
-                <div className="rounded-xl border border-border bg-card p-5">
-                  <p className="text-xs text-muted-foreground mb-2">Your Answer</p>
-                  <p className="text-sm text-foreground">{currentQuestionAnswer.answer_text}</p>
+                <div className="feedback-block">
+                  <p className="text-sm font-bold">
+                    الدرجة {currentAnswer.score}/10
+                  </p>
+                  <p className="mt-2">{currentAnswer.feedback}</p>
                 </div>
-
-                <div className="rounded-xl border border-border bg-card p-5">
-                  <div className="flex items-center gap-3 mb-3">
-                    <div className={`flex h-12 w-12 items-center justify-center rounded-xl bg-muted`}>
-                      <span className={`text-xl font-bold font-mono ${getScoreColor(currentQuestionAnswer.score)}`}>
-                        {currentQuestionAnswer.score}
-                      </span>
-                    </div>
-                    <div>
-                      <p className="text-sm font-medium text-foreground">Score</p>
-                      <p className="text-xs text-muted-foreground">out of 10</p>
-                    </div>
-                  </div>
-                  <div className="border-t border-border pt-3">
-                    <p className="text-xs text-muted-foreground mb-2">AI Feedback</p>
-                    <p className="text-sm text-foreground leading-relaxed whitespace-pre-wrap">
-                      {currentQuestionAnswer.feedback}
-                    </p>
-                  </div>
-                </div>
-
-                <Button
-                  onClick={nextQuestion}
-                  disabled={loadingQuestion}
-                  className="w-full gradient-primary text-primary-foreground font-semibold h-11 hover:opacity-90 transition-opacity"
-                >
-                  {loadingQuestion ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Generating next question...
-                    </>
-                  ) : (
-                    <>
-                      Next Question
-                      <ChevronRight className="ml-2 h-4 w-4" />
-                    </>
-                  )}
-                </Button>
+                <button type="button" className="primary-btn w-full" onClick={onNext} disabled={busy}>
+                  {session.questions.length >= session.questionCount ? "إنهاء وعرض الملخص" : "السؤال التالي"}
+                </button>
               </div>
             ) : (
-              <div className="space-y-3">
-                <Textarea
-                  value={currentAnswer}
-                  onChange={(e) => setCurrentAnswer(e.target.value)}
-                  placeholder="Type your answer here..."
-                  className="min-h-[160px] bg-muted border-border resize-none text-foreground"
+              <div className="mt-5 space-y-3">
+                <label className="field-label" htmlFor="answer">
+                  إجابتك
+                </label>
+                <textarea
+                  id="answer"
+                  className="field"
+                  value={answer}
                   maxLength={5000}
+                  placeholder="اشرح الفكرة، السبب، ومثالاً قصيراً..."
+                  onChange={(event) => setAnswer(event.target.value)}
                 />
-                <Button
-                  onClick={submitAnswer}
-                  disabled={loadingAnswer || !currentAnswer.trim()}
-                  className="w-full gradient-primary text-primary-foreground font-semibold h-11 hover:opacity-90 transition-opacity"
-                >
-                  {loadingAnswer ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Evaluating...
-                    </>
-                  ) : (
-                    <>
-                      Submit Answer
-                      <Send className="ml-2 h-4 w-4" />
-                    </>
-                  )}
-                </Button>
+                <button type="button" className="primary-btn w-full" onClick={onSubmit} disabled={busy}>
+                  {busy ? "جاري التقييم..." : "إرسال للإقييم"}
+                </button>
               </div>
             )}
           </div>
-        )}
-
-        {loadingQuestion && questions.length === 0 && (
-          <div className="flex items-center justify-center py-20">
-            <Loader2 className="h-8 w-8 animate-spin text-primary" />
-          </div>
-        )}
-      </main>
-    </div>
+        </article>
+      </section>
+    </AppShell>
   );
 }
